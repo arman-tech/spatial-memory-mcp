@@ -405,7 +405,8 @@ Step 3 of the same plan, on `viewer`: a first viewer for the project sizes that 
 | Limits | Recorded | Above 2,000 the map is B-261's sample. A rebuild at 100,000 takes 37 to 48 s with no progress output. The page holds memory text and is as private as the profile's folder. Not measured from a `file:` address, in other browsers, or on Linux and macOS |
 | Live store | Done, once | With the owner's OK, after the commit: 1,018 memories of this repository's project, 13 regions, 269 in none, none missing text; a 669 KB page, opened. The installed daemon answered as it was, with nothing replaced. A second run took 0.24 s |
 | Checks | Done | Format and clippy clean. Workspace on Windows: 977 passed, none failed, none skipped. `Cargo.lock` unchanged: three more features of the pinned `windows-sys`, no new package |
-| Commit and push | Done | With the owner's OK: 43a347a on `viewer`, pushed without force. The live-store run is recorded in a later docs commit |
+| Commit and push | Done | With the owner's OK: 43a347a on `viewer`, pushed without force; the live-store run recorded in fe9de99, pushed the same way (`43a347a..fe9de99`). `gh run list` shows no runs on `viewer` |
+| Install | Done | With the owner's OK, from `viewer` at `fe9de99`: B-262 and B-264, no schema, configuration or `sm-core` change. The release build made first, then in one call `stop --hold`, the in-use file renamed, `cargo install --path crates/sm-cli --locked --force`, `release`, and `status`, so the daemon was started by the new program and not by an open session's older MCP server. Installed 18:15 UTC on 6 December 2026; `--version` says `3.0.0+fe9de99`; SHA-256 `3244404821d4f4cf…`; the previous file kept as `spatial-memory-49157de9.exe.old`. The owner's configuration untouched. `doctor` 14 of 14, the daemon and the program on `PATH` both at commit `fe9de99`. The installed `map` mapped 1,020 memories, the two more captured since the first run |
 
 ## Phase 0 checklist
 
