@@ -746,7 +746,7 @@ fn switched_off(sh: &Shared, items: Vec<JudgeItem>) -> CoreResult<Vec<JudgeItem>
         })
         .collect();
     let settled = sh.store.settle_captures(settles)?;
-    sh.after_write();
+    sh.after_write_in(off.iter().map(|i| i.project));
     let mut names: HashMap<ProjectId, String> = HashMap::new();
     for (item, s) in off.iter().zip(settled) {
         if matches!(s, Settled::Gone) {
@@ -1525,7 +1525,7 @@ fn settle(
         .filter_map(|(i, s)| s.map(|s| (i, s)))
         .unzip();
     let settled = sh.store.settle_captures(settles)?;
-    sh.after_write();
+    sh.after_write_in(order.iter().map(|&i| items[i].project));
     let mut failed_ids = unchunked;
     failed_ids.extend(unsettled.iter().map(|&i| items[i].id));
     failed_ids.extend(rechecked.iter().map(|&i| items[i].id));

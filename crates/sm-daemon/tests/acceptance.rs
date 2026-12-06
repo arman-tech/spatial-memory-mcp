@@ -212,6 +212,58 @@ fn s7_regions_cached_until_an_edit_and_coordinates_only_when_asked() {
     assert_eq!(restarted.regions, edited.regions);
 }
 
+/// SPEC 7 and B-262: a write drops the maps of the projects it changed and
+/// only those. A write in another project leaves this project's run
+/// served; a memory of another project that supersedes one of this
+/// project's still changes this project's map; and a memory stored here is
+/// mapped once it is embedded.
+#[test]
+fn s7_a_write_drops_only_the_maps_of_the_projects_it_changed() {
+    let rig = Rig::new();
+    let here = rig.project("here");
+    let other = rig.project("other");
+    let d = rig.start_fake();
+    let mut mine = Vec::new();
+    for i in 0..8 {
+        mine.push(remember(
+            &d,
+            &here,
+            &format!("postgres vacuum note{i} bloat detail{i}"),
+        ));
+    }
+    for i in 0..4 {
+        remember(&d, &other, &format!("docker layer note{i} cache detail{i}"));
+    }
+    d.wait_embedded(&here);
+    d.wait_embedded(&other);
+    let first = regions(&d, &here, false);
+    assert_eq!(first.memories, 8);
+
+    remember(&d, &other, "docker build note about the layer cache");
+    d.wait_embedded(&other);
+    let kept = regions(&d, &here, false);
+    assert!(kept.cached, "a write in another project keeps this map");
+    assert_eq!(kept.run, first.run);
+    assert_eq!(kept.regions, first.regions);
+
+    let mut item = RememberItem::new("a docker note that replaces a postgres note");
+    item.supersedes = Some(mine[0]);
+    remember_item(&d, &other, item);
+    d.wait_embedded(&other);
+    let superseded = regions(&d, &here, false);
+    assert!(
+        !superseded.cached,
+        "a memory superseded from another project changes this map"
+    );
+    assert_eq!(superseded.memories, 7);
+
+    remember(&d, &here, "postgres vacuum note about index bloat");
+    d.wait_embedded(&here);
+    let grown = regions(&d, &here, false);
+    assert!(!grown.cached, "a memory stored here changes this map");
+    assert_eq!(grown.memories, 8);
+}
+
 /// B-79 and SPEC 9: after a sharing operation writes, the daemon drops the
 /// maps and wakes the queue, so the imported memory is embedded and the
 /// next `regions` is a new run that includes it.

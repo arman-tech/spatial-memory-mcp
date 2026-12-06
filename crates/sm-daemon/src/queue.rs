@@ -43,7 +43,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use sm_core::error::{CoreError, ErrorCode, Result};
-use sm_core::ids::ChunkId;
+use sm_core::ids::{ChunkId, MemoryId};
 use sm_core::traits::{DocInput, Embedder, SessionKind};
 use sm_store::{PendingChunk, Store};
 
@@ -261,7 +261,7 @@ pub(crate) fn run(sh: &Arc<Shared>) {
                     failures.strikes.remove(&c.id);
                 }
                 failures.stalls = 0;
-                sh.drop_maps();
+                drop_maps_of(sh, &batch);
                 continue;
             }
             Err(e) => e,
@@ -278,6 +278,13 @@ pub(crate) fn run(sh: &Arc<Shared>) {
             sh.bulk_wake.wait(failures.stalled(sh));
         }
     }
+}
+
+/// Drops the maps of the projects whose memories `batch` holds chunks of:
+/// an embedding changes no other memory's vector (B-262).
+fn drop_maps_of(sh: &Shared, batch: &[PendingChunk]) {
+    let memories: Vec<MemoryId> = batch.iter().map(|c| c.memory_id).collect();
+    sh.drop_maps_of(&memories);
 }
 
 /// After a batch failed on its chunks or the embedder: each chunk alone.
@@ -329,7 +336,7 @@ fn one_at_a_time(
         for (c, e) in &failed {
             failures.failed_alone(sh, c, e);
         }
-        sh.drop_maps();
+        drop_maps_of(sh, batch);
     } else if let Some((_, e)) = failed.first() {
         log_error(
             sh,

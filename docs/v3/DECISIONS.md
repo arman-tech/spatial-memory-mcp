@@ -5428,3 +5428,27 @@ Each entry: identifier, date, the decision, the evidence, and the SPEC rule it t
   - The map had not been measured to 5,000. BENCHMARKS' 5,000 figures are the Python server's UMAP, and holomap was tested to 2,000.
   - "Cached until a memory changes" understates the cost: any write anywhere drops every project's index.
 - **Nothing decided.** These are findings for the owner. No default, cap or behaviour changed. The report lists what the figures do and do not support, and what was not done.
+
+## B-262 A write drops the map index of the projects it changed, and only those (owner's go-ahead of 2026-12-05, step 1; SPEC 7; B-261; e-report decision 34) (2026-12-05)
+
+- **Why.** B-261 found that any write anywhere dropped every project's in-memory map index. At 100,000 memories the next request then re-reads and re-hashes the project, 3.8 to 4.8 s, even when the write was in another project. It also found that a rebuild interrupted by any write was stored but not indexed. The owner approved this as step 1 of the recommended plan, on the branch `viewer`.
+- **Decision.**
+  - **The index** (`MapIndex` in `sm-daemon/src/state.rs`). Runs are keyed by project and variant (`regions` or `coords`). The generation still moves on with every drop. The index also keeps the generation of the last drop of every project, and the generation of each project's last drop since then.
+  - **Indexing a run** (e-report decision 34, narrowed). A run is indexed only if neither its project nor every project has been dropped since the generation read before its vectors. A rebuild interrupted by a write in another project is now indexed.
+  - **Writes that drop only their own projects.**
+    - An embedding batch drops the projects of the memories it holds chunks of. The queue reads those memories to learn their projects; if that read fails, every project is dropped.
+    - `remember` drops the projects of its inputs, and the projects of any memory it superseded, since a supersession can cross projects.
+    - Capture drops the projects of the memories it stored.
+    - The judge drops the projects of the items it settled or switched off, in both tasks.
+  - **Writes that still drop every project.** `revise`, `forget` and `consolidate` can change the status of memories other than the one named: retracting a superseder restores what it superseded (B-87), which can be another project's. Sharing (import, export, migrate, share, sync), reindex, project rename and project delete act across the store. Narrowing these is possible but was not done.
+- **Tests.**
+  - Unit, in `state.rs`: `s7_a_run_computed_before_a_drop_is_never_indexed` adapted to the new keys, with the same assertions. Three new ones: a write in one project keeps the other projects' runs; a run computed across another project's write is indexed; a drop of every project refuses every run read before it. The new ones failed to compile before the change.
+  - Acceptance: `s7_a_write_drops_only_the_maps_of_the_projects_it_changed`, with two projects. A write in the other project keeps the map cached, with the same run and regions. A write there that supersedes a memory of this project rebuilds it, one memory fewer. A write in this project rebuilds it. With the drop for superseded memories removed, the test fails; restored, it passes.
+  - The workspace on Windows: 960 passed and 1 failed, none skipped. Every `sm-daemon` binary passed. The failure is a wall-clock check in `sm-cli`'s `hook_budgets`, and it is not this change.
+    - On 5 December 2026, hook processes on the build machine stalled at random for 0.5 to 1.4 s, even with no daemon. A hook that normally takes about 10 ms then took about 1.45 s, and a hung-daemon run, normally about 1.42 s, took up to 2.6 s against its 1.5 s limit.
+    - The same test was built from `324928c` in a worktree of its own. That baseline passed its first two runs, with the same stalls in them, and then failed all three runs alternated with this change. This change failed those three as well, and its four runs before them. In one run the baseline failed 4 of its 13 tests.
+    - The stall was not investigated; the test is unchanged.
+- **Limits.**
+  - From outside, an index hit and a hit on the stored state hash both report `cached = true`. The gain is the skipped re-read and re-hash, seen only in the unit tests. It was not measured at scale.
+  - An embedding batch now costs one extra read of its memories.
+- **Unchanged.** No `sm-core` change, no schema, no configuration and no default. The stored map cache and its state hash are as before.

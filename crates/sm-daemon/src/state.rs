@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use sm_capture::RegexSecretScanner;
 use sm_core::config::Settings;
 use sm_core::error::{CoreError, ErrorCode, Result};
-use sm_core::ids::{MemoryId, RunId};
+use sm_core::ids::{MemoryId, ProjectId, RunId};
 use sm_core::journal::Journal;
 use sm_core::paths::{Endpoint, ProfilePaths};
 use sm_core::project::ProjectIdentity;
@@ -102,19 +102,26 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     }
 }
 
-/// The in-memory index of map runs (`regions`, `journey`). Every drop
-/// moves the generation on, and a run is indexed only under the generation
+/// The in-memory index of map runs (`regions`, `journey`), per project and
+/// variant. Every drop moves the generation on and records it against the
+/// project dropped, or against every project. A run is indexed only if
+/// neither its project nor every project was dropped since the generation
 /// read before its vectors were (e-report decision 34): a run computed from
-/// vectors that a write replaced meanwhile is never kept.
+/// vectors that a write replaced meanwhile is never kept, and a write in
+/// another project neither drops it nor stops it being kept (B-262).
 #[derive(Default)]
 pub(crate) struct MapIndex {
     generation: u64,
-    runs: HashMap<String, RunId>,
+    /// The generation of the last drop of every project.
+    all_dropped: u64,
+    /// The generation of each project's last drop since `all_dropped`.
+    dropped: HashMap<ProjectId, u64>,
+    runs: HashMap<(ProjectId, &'static str), RunId>,
 }
 
 impl MapIndex {
-    pub fn get(&self, key: &str) -> Option<RunId> {
-        self.runs.get(key).copied()
+    pub fn get(&self, pid: ProjectId, variant: &'static str) -> Option<RunId> {
+        self.runs.get(&(pid, variant)).copied()
     }
 
     pub fn generation(&self) -> u64 {
@@ -123,15 +130,32 @@ impl MapIndex {
 
     pub fn drop_all(&mut self) {
         self.generation += 1;
+        self.all_dropped = self.generation;
+        // Each was at or below `all_dropped`, which now refuses the same.
+        self.dropped.clear();
         self.runs.clear();
     }
 
-    /// Indexes `run` if nothing was dropped since `generation`.
-    pub fn insert(&mut self, key: String, run: RunId, generation: u64) -> bool {
-        if generation != self.generation {
+    pub fn drop_project(&mut self, pid: ProjectId) {
+        self.generation += 1;
+        self.dropped.insert(pid, self.generation);
+        self.runs.retain(|(p, _), _| *p != pid);
+    }
+
+    /// Indexes `run` if neither `pid` nor every project was dropped since
+    /// `generation`.
+    pub fn insert(
+        &mut self,
+        pid: ProjectId,
+        variant: &'static str,
+        run: RunId,
+        generation: u64,
+    ) -> bool {
+        let last = self.dropped.get(&pid).copied().unwrap_or(0);
+        if last.max(self.all_dropped) > generation {
             return false;
         }
-        self.runs.insert(key, run);
+        self.runs.insert((pid, variant), run);
         true
     }
 }
@@ -322,9 +346,30 @@ impl Shared {
         *lock(&self.last_activity) = Instant::now();
     }
 
-    /// Drops the cached map runs: memories or vectors changed.
+    /// Drops every project's cached map runs: memories or vectors changed
+    /// in a write whose projects are not known, or that can reach any
+    /// project (a status change can restore or supersede a memory of
+    /// another project, B-87).
     pub fn drop_maps(&self) {
         lock(&self.maps).drop_all();
+    }
+
+    /// Drops the cached map runs of `projects` only (B-262).
+    pub fn drop_maps_in(&self, projects: impl IntoIterator<Item = ProjectId>) {
+        let mut maps = lock(&self.maps);
+        for pid in projects {
+            maps.drop_project(pid);
+        }
+    }
+
+    /// Drops the cached map runs of the projects of `memories`; every
+    /// project's if they cannot be read. A memory gone meanwhile was
+    /// forgotten, and its project dropped then.
+    pub fn drop_maps_of(&self, memories: &[MemoryId]) {
+        match self.store.get_memories(memories) {
+            Ok(found) => self.drop_maps_in(found.iter().map(|m| m.project_id)),
+            Err(_) => self.drop_maps(),
+        }
     }
 
     /// The map generation, read before a run's input.
@@ -332,16 +377,31 @@ impl Shared {
         lock(&self.maps).generation()
     }
 
-    /// Indexes `run` under `key` unless the maps were dropped since
-    /// `generation` was read. Returns whether it was indexed.
-    pub fn index_map(&self, key: String, run: RunId, generation: u64) -> bool {
-        lock(&self.maps).insert(key, run, generation)
+    /// Indexes `run` as the `variant` run of `pid` unless that project, or
+    /// every project, was dropped since `generation` was read. Returns
+    /// whether it was indexed.
+    pub fn index_map(
+        &self,
+        pid: ProjectId,
+        variant: &'static str,
+        run: RunId,
+        generation: u64,
+    ) -> bool {
+        lock(&self.maps).insert(pid, variant, run, generation)
     }
 
-    /// After a write that stored chunks: wake the queue, drop the maps.
+    /// After a write that stored chunks: wake the queue, drop every
+    /// project's maps.
     pub fn after_write(&self) {
         self.bulk_wake.notify();
         self.drop_maps();
+    }
+
+    /// [`Shared::after_write`] for a write that changed memories of
+    /// `projects` only (B-262).
+    pub fn after_write_in(&self, projects: impl IntoIterator<Item = ProjectId>) {
+        self.bulk_wake.notify();
+        self.drop_maps_in(projects);
     }
 }
 
@@ -355,9 +415,14 @@ pub(crate) fn loading() -> CoreError {
 
 #[cfg(test)]
 mod tests {
-    use sm_core::ids::RunId;
+    use sm_core::ids::{ProjectId, RunId};
 
     use super::MapIndex;
+
+    const A: ProjectId = ProjectId(1);
+    const B: ProjectId = ProjectId(2);
+    const PLAIN: &str = "regions";
+    const COORDS: &str = "coords";
 
     #[test]
     fn s7_a_run_computed_before_a_drop_is_never_indexed() {
@@ -366,13 +431,66 @@ mod tests {
         // stored and drops the maps before its run is indexed.
         let before = maps.generation();
         maps.drop_all();
-        assert!(!maps.insert("1:regions".to_owned(), RunId(7), before));
-        assert_eq!(maps.get("1:regions"), None);
+        assert!(!maps.insert(A, PLAIN, RunId(7), before));
+        assert_eq!(maps.get(A, PLAIN), None);
         // A run computed after the drop is indexed, until the next drop.
         let after = maps.generation();
-        assert!(maps.insert("1:regions".to_owned(), RunId(8), after));
-        assert_eq!(maps.get("1:regions"), Some(RunId(8)));
+        assert!(maps.insert(A, PLAIN, RunId(8), after));
+        assert_eq!(maps.get(A, PLAIN), Some(RunId(8)));
         maps.drop_all();
-        assert_eq!(maps.get("1:regions"), None);
+        assert_eq!(maps.get(A, PLAIN), None);
+    }
+
+    /// B-262: a write in one project leaves every other project's runs
+    /// indexed, and still drops its own, both variants.
+    #[test]
+    fn s7_a_write_in_one_project_keeps_the_other_projects_runs() {
+        let mut maps = MapIndex::default();
+        let g = maps.generation();
+        assert!(maps.insert(A, PLAIN, RunId(7), g));
+        assert!(maps.insert(A, COORDS, RunId(8), g));
+        assert!(maps.insert(B, PLAIN, RunId(9), g));
+        maps.drop_project(B);
+        assert_eq!(maps.get(A, PLAIN), Some(RunId(7)));
+        assert_eq!(maps.get(A, COORDS), Some(RunId(8)));
+        assert_eq!(maps.get(B, PLAIN), None);
+        maps.drop_project(A);
+        assert_eq!(maps.get(A, PLAIN), None);
+        assert_eq!(maps.get(A, COORDS), None);
+    }
+
+    /// B-262 with e-report decision 34: a run whose vectors were read
+    /// before a write in another project is indexed; one read before a
+    /// write in its own project is not.
+    #[test]
+    fn s7_a_run_computed_across_another_projects_write_is_indexed() {
+        let mut maps = MapIndex::default();
+        let before = maps.generation();
+        maps.drop_project(B);
+        assert!(maps.insert(A, PLAIN, RunId(7), before));
+        assert_eq!(maps.get(A, PLAIN), Some(RunId(7)));
+        assert!(!maps.insert(B, PLAIN, RunId(8), before));
+        assert_eq!(maps.get(B, PLAIN), None);
+        // B's next run, read after its write, is indexed.
+        let after = maps.generation();
+        assert!(maps.insert(B, PLAIN, RunId(9), after));
+        assert_eq!(maps.get(B, PLAIN), Some(RunId(9)));
+    }
+
+    /// B-262: a drop of every project refuses every run read before it,
+    /// even after the per-project drops before it are forgotten.
+    #[test]
+    fn s7_a_drop_of_every_project_refuses_every_run_read_before_it() {
+        let mut maps = MapIndex::default();
+        let before = maps.generation();
+        maps.drop_project(B);
+        let between = maps.generation();
+        maps.drop_all();
+        for (pid, g) in [(A, before), (B, before), (A, between), (B, between)] {
+            assert!(!maps.insert(pid, PLAIN, RunId(7), g), "{pid} at {g}");
+        }
+        let after = maps.generation();
+        assert!(maps.insert(A, PLAIN, RunId(8), after));
+        assert!(maps.insert(B, PLAIN, RunId(9), after));
     }
 }

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sm_core::error::{CoreError, Result};
+use sm_core::ids::{MemoryId, ProjectId};
 use sm_core::journal::metrics;
 use sm_core::protocol::{RememberItem, RememberParams, RememberReply, Remembered};
 use sm_core::traits::{ChunkPlan, SecretScanner};
@@ -85,8 +86,14 @@ pub(crate) fn store(
     project: &str,
     inputs: Vec<MemoryInput>,
 ) -> Result<Vec<Inserted>> {
+    let projects: Vec<ProjectId> = inputs.iter().map(|i| i.memory.project_id).collect();
     let inserted = sh.store.insert_memories(inputs, Access::Local)?;
-    sh.after_write();
+    sh.after_write_in(projects);
+    // A memory superseded may be another project's (B-262).
+    let superseded: Vec<MemoryId> = inserted.iter().filter_map(|i| i.superseded).collect();
+    if !superseded.is_empty() {
+        sh.drop_maps_of(&superseded);
+    }
     journal_chunks(sh, request_id, project, &inserted);
     Ok(inserted)
 }

@@ -619,7 +619,7 @@ fn settle(
         })
         .collect();
     let settled = sh.store.settle_captures(settles)?;
-    sh.after_write();
+    sh.after_write_in(order.iter().map(|&i| items[i].project));
     if !unchunked.is_empty() {
         let ids: Vec<MemoryId> = unchunked.iter().map(|&i| items[i].id).collect();
         sh.store.judge_failed(&ids)?;

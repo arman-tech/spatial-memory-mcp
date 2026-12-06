@@ -769,7 +769,7 @@ fn store_batch(
         .map(|p| (p.input.clone(), p.context.clone()))
         .collect();
     let inserted = sh.store.insert_captures(inputs)?;
-    sh.after_write();
+    sh.after_write_in(batch.iter().map(|p| p.input.memory.project_id));
     journal_chunks(sh, &job.request_id, &entry.project.name, &inserted);
     sh.judge_wake.notify();
     for (p, i) in batch.iter().zip(&inserted) {

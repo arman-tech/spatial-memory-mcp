@@ -15,12 +15,14 @@
 //!   re-embedding (the vectors change) in the project gives a new key, so
 //!   the old run is never served again and is pruned later;
 //! - a per-project index in memory (`Shared::maps`) skips reading the
-//!   vectors on a hit until the next write drops it. The map generation is
-//!   read before the vectors, and a run is indexed only if no drop came
-//!   since (e-report decision 34): a run computed from vectors that a
-//!   batch replaced meanwhile is still stored under its own key and
-//!   returned to the request that computed it, but never indexed, so the
-//!   next request reads the vectors again.
+//!   vectors on a hit until the next write in that project, or one that
+//!   can reach any project, drops it; a write in another project does not
+//!   (B-262). The map generation is read before the vectors, and a run is
+//!   indexed only if no drop of its project came since (e-report decision
+//!   34): a run computed from vectors that a batch replaced meanwhile is
+//!   still stored under its own key and returned to the request that
+//!   computed it, but never indexed, so the next request reads the vectors
+//!   again.
 //!
 //! Coordinates are computed only when asked (B-47): they cost as much again
 //! as the clustering. A run without them is stored under the key with the
@@ -109,10 +111,6 @@ fn key(state: &str, variant: &str) -> String {
     format!("{state}:{variant}")
 }
 
-fn index_key(pid: ProjectId, variant: &str) -> String {
-    format!("{pid}:{variant}")
-}
-
 /// The other variant's key for the same data.
 fn sibling(input_hash: &str) -> Option<String> {
     let (state, variant) = input_hash.rsplit_once(':')?;
@@ -125,9 +123,9 @@ fn sibling(input_hash: &str) -> Option<String> {
 
 /// The run for this request from the in-memory index, if still stored.
 fn indexed(sh: &Shared, pid: ProjectId, coords: bool) -> Result<Option<MapRun>> {
-    let variants: &[&str] = if coords { &[COORDS] } else { &[COORDS, PLAIN] };
-    for v in variants {
-        let id = lock(&sh.maps).get(&index_key(pid, v));
+    let variants: &[&'static str] = if coords { &[COORDS] } else { &[COORDS, PLAIN] };
+    for &v in variants {
+        let id = lock(&sh.maps).get(pid, v);
         if let Some(id) = id {
             match sh.store.map_run(id) {
                 Ok(run) => return Ok(Some(run)),
@@ -230,7 +228,7 @@ fn run_for(ctx: &Ctx<'_>, pid: ProjectId, coords: bool) -> Result<(MapRun, bool)
     let generation = sh.maps_generation();
     let input = input(sh, pid, &params)?;
     if let Some(run) = stored(sh, &input.state, coords)? {
-        sh.index_map(index_key(pid, variant), run.id, generation);
+        sh.index_map(pid, variant, run.id, generation);
         return Ok((run, true));
     }
     let computed = sm_spatial::regions(&input.memories, &params)?;
@@ -259,7 +257,7 @@ fn run_for(ctx: &Ctx<'_>, pid: ProjectId, coords: bool) -> Result<(MapRun, bool)
         run = sh.store.map_run(run.id)?;
     }
     sh.store.prune_map_runs(Some(pid), KEEP_RUNS)?;
-    sh.index_map(index_key(pid, variant), run.id, generation);
+    sh.index_map(pid, variant, run.id, generation);
     // Stored before the deadline check, so a late reply still leaves the
     // run cached for the next call.
     ctx.check_deadline("computing the regions")?;
