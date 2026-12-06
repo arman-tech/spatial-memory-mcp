@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod hook;
 pub mod hook_input;
 pub mod locate;
+pub mod map;
 pub mod mcp;
 pub mod model_step;
 pub mod ops;

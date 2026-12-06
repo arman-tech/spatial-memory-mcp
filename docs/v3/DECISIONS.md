@@ -5492,3 +5492,65 @@ Each entry: identifier, date, the decision, the evidence, and the SPEC rule it t
   - One machine: a 16-core desktop on the Balanced power plan. A laptop on battery may throttle harder.
   - The sampler in `budgets/procs.rs` also reads the daemon, every 50 ms, in the budgets example's `import` and `at4` cases. Those daemon figures may carry the same effect and were not measured again.
 - **Touches.** `crates/sm-cli/examples/map_scale.rs`, `map_scale/cases.rs` and `map_scale/meter.rs` (example code only); SPIKE-MAP-SCALE.md section 2 and "What they do not support"; PROGRESS.md.
+
+## B-264 `spatial-memory map` draws every memory of the folder's project on one page on this computer (owner's go-ahead of 2026-12-05, step 3; SPEC 3; SPEC 7; B-261, B-262, B-263) (2026-12-06)
+
+- **Why.** The owner plans a local viewer that draws every memory of a project. Step 3 of the plan approved on 5 December 2026 is a first viewer for the project sizes that exist today. The largest project has 786 active memories (B-261), and below 2,000 the map lays out every memory with no sampling. So the viewer asks `regions` for every point, and the map is not changed.
+- **Decision.**
+  - **A command, not a server.** `spatial-memory map [--no-open]` writes one HTML page and opens it with the system's handler for `.html` files: `ShellExecuteW` on Windows, `open` on macOS, `xdg-open` elsewhere. With `--no-open` it prints the page's path only. No port is opened and no process stays behind. A page is a snapshot; running the command again shows later memories.
+  - **Two existing operations, no protocol change.**
+    - `regions` is called with `coords`, ten central memories a region and the limit `u32::MAX`, so the reply budget leaves no point out. A reply that says it was cut anyway is an internal error.
+    - The text comes from `export` of the project, because `regions` carries none and `export` is the only operation that carries every memory's whole text. The export goes to a temporary file in the page's folder, is deleted once read, and is joined to the points by memory id.
+    - When `export` cannot pick the project by name, because two projects share it (`invalid_input`) or it was renamed after `regions` answered (`not_found`), the whole store is exported and the join keeps only the map's memories.
+    - A point whose memory is not in the export, because it changed between the two calls, is drawn without text. The page counts these, and a note on standard error says to run the command again.
+    - A point with no finite position is left off the page, with a note. The map gives none today (the projection refuses a non-finite value and placement averages finite ones), so this only guards the page's arithmetic.
+  - **Where.** `<profile folder>/map/map-<name>-<the first 8 hex digits of the SHA-256 of the project's identity key>.html`, one file per project. The command resolves the folder's identity as the daemon does, so two projects that share a name (two clones in folders of the same name) keep two pages. Each run writes a temporary file, syncs it, and renames it over the project's previous page. A temporary file of this command (`.map-…`, `.export-…`, or the daemon's `..export-…` for the export) older than an hour, left by a run that was stopped, is deleted by the next run; nothing else in the folder is. Memory text never leaves the profile's folder, except as the browser shows it.
+  - **The page.**
+    - One file, with its script, style and data inline. It loads nothing.
+    - Its content security policy is `default-src 'none'`, with the script and the style allowed by their SHA-256 hashes, which the command computes over the sources with line ends made LF.
+    - The data is JSON in a `<script type="application/json">` block, with `<`, `>`, `&`, U+2028 and U+2029 escaped, so memory text cannot end the element. The script puts text on the page through `textContent` and the canvas only, never as markup.
+  - **What it shows.**
+    - A canvas chart: pan, wheel and pinch zoom, a key that fits the whole project, region colours and labels, and unclustered memories in grey.
+    - A region list: selecting a region focuses it and lists its most central memories.
+    - Search over titles, text and tags.
+    - A note for the selected memory: kind, status, origin, text, tags, region, source, dates and id.
+    - Light and dark follow the system. A button overrides them; the browser remembers the choice for the page.
+- **Tests.**
+  - Unit, in `map.rs`, 13, with a fake daemon:
+    - the export join, a missing memory, and the fallback to the whole store;
+    - an unknown export format or a newer version refused, with errors that give line and column but never memory text;
+    - the data block's escaping, and that no page source can end its own element;
+    - the policy's hashes against the sources as rendered, and single-pass placeholder filling;
+    - file names, two projects that share a name kept apart;
+    - one page and no export left behind; no page for an empty project; a cut map refused;
+    - the sweep of this command's old temporary files only;
+    - base64 against RFC 4648's vectors.
+  - Integration, in `tests/map.rs`: the binary against a real daemon in the test process, with the fake model, 35 synthetic memories, and `--no-open`.
+    - One page in the profile's `map` folder, with every id and text.
+    - A memory that quotes `</script><b>` reaches the page escaped, and the page has exactly two `</script>`.
+    - A second run replaces the page, still one file.
+    - A project with no memories writes nothing.
+    - Two projects in folders of the same name get two pages, each with only its own memory. `export` by the shared name is ambiguous, so this also runs the whole-store fallback against the real daemon. With the page named by the project's name it fails.
+  - The command-line parse test gained `map` and `map --no-open`.
+- **Browser check, synthetic pages only.** Two pages built from the same sources by a scratch script, with 800 and 100,000 synthetic points, in Chromium through Playwright. They were served from 127.0.0.1 because the browser tool refuses `file:` addresses.
+  - No content security policy violation and no console error once two faults were fixed.
+  - Region focus, the central list, the note, search (a memory quoting `</script><b>bold</b>` was found and shown as text, with no element made), Enter to fly to the matches, Esc, and light and dark (following the system live, overridden by the button, and remembered across a reload) all worked.
+  - **Fault 1.** The zoom readout stayed at ×1.0 after a zoom by key or a flight until the pointer moved. The readout is now redrawn with every frame.
+  - **Fault 2.** The opening sweep could draw a ring of negative radius, and the canvas threw `IndexSizeError` on a resize. The first animation frame's timestamp can precede the time read before it was requested; it was measured 8.6 ms earlier. The sweep's progress is now clamped at 0.
+  - The key legend now says Esc steps back one thing per press: the search, the note or the focus.
+- **Review.** An independent read of the code before commit found two faults and two smaller ones, all fixed:
+  - The page was named by the project's name, so a second project of the same name replaced the first one's page. It is now named by the identity key, as above.
+  - A press of any mouse button started a drag, and where a menu opens on the press the release never came, so the chart then panned with no button held. Only the main button starts a drag now, and a move with no button held, or a lost pointer capture, ends it. Checked in Chromium on the synthetic page: a right press does not pan, a lost release and a lost capture end the drag, a left drag still pans, no console message.
+  - The sweep deleted any file whose name starts with `.`; it now deletes only this command's temporary files.
+  - The page is synced to disk before the rename. Two data fields the script never read were dropped.
+  - Kept: any `invalid_input` or `not_found` from the export by name falls back to the whole store, which is correct but writes the whole store's text on a large store; `xdg-open` runs detached, so a failure to open on Linux is not reported.
+- **At 100,000 points (synthetic page of 46 MB, 40 regions).** Loaded in 0.55 s from 127.0.0.1, with 59 MB of script heap. A zoom at one wheel step a frame took a median of 16.7 ms a frame, the worst 17.8 ms. A search matching 80,181 memories took 40 ms; one matching none took 8 ms. Labels crowd where regions overlap.
+- **Limits.**
+  - Above 2,000 memories the map is a sample of 2,000 with the rest placed among it, and B-261's findings apply: at 100,000, 4.5% of a memory's ten nearest neighbours are kept and 35.7% of placed memories are stacked. The page draws what the map gives; it does not change that.
+  - A rebuild at 100,000 takes 37 to 48 s (B-263). The command's call has no timeout and prints nothing while it waits.
+  - At 100,000 the `regions` reply is about 13 MB of JSON (B-261), within the 64 MiB frame limit. The export is about 29 MB of text at the real mean length, written to and read from the profile's folder.
+  - The page holds the text of every memory it shows. It is as private as the profile's folder and is not encrypted; a copy of it is a copy of that text.
+  - Opening the page is checked by the system call's result only. The tests run with `--no-open`.
+  - Not measured: the command through a daemon at 100,000; the page from a `file:` address; browsers other than Chromium; Linux and macOS.
+- **Unchanged.** No `sm-core`, protocol, schema, configuration or default; `regions` and `export` are as before. `sm-cli` turns on three more features of the pinned `windows-sys` (`Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`, `Win32_System_Com`), and no package is added.
+- **Touches.** `crates/sm-cli/src/map.rs`, `map/page.html`, `map/page.css` and `map/page.js`; `cli.rs` and `lib.rs`; `Cargo.toml`; `tests/map.rs`; SPEC 3 and 7; README; TRACE; PROGRESS.

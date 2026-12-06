@@ -123,6 +123,12 @@ pub enum Command {
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
     },
+    /// Draw every memory of this folder's project on a page on this computer, and open it.
+    Map {
+        /// Write the page and print its path; do not open it.
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Rename or delete a project.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -299,6 +305,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32, CoreError> {
         }),
         Command::Reindex => Op::Reindex(ReindexParams {}),
         Command::Replay { sessions, all } => return run_replay(flag, cwd, &sessions, all),
+        Command::Map { no_open } => return run_map(flag, cwd, no_open),
         Command::Project(ProjectCommand::Rename { from, to }) => {
             Op::ProjectRename(ProjectRenameParams { from, to })
         }
@@ -333,6 +340,29 @@ fn run_replay(
     print!("{}", outcome.stdout);
     eprint!("{}", outcome.stderr);
     Ok(outcome.code)
+}
+
+/// `map` (B-264): writes the project's page into the profile's folder and
+/// opens it. A page that was written but could not be opened is a note,
+/// not a failure: its path is on standard output.
+fn run_map(flag: Option<&str>, cwd: &Path, no_open: bool) -> Result<i32, CoreError> {
+    let resolved = profile::resolve(flag, &process_env, cwd)?;
+    let dir = crate::map::map_dir(&resolved.paths);
+    // The same resolution the daemon makes for the request's folder: its
+    // key, not the shared display name, tells the project's page apart.
+    let key = sm_core::project::resolve_project(cwd)?.key();
+    let spawner = spawner();
+    let connector = Connector::new(resolved.paths, &spawner, cwd.to_string_lossy().into_owned());
+    let outcome = crate::map::run(&dir, &key, |op| connector.call(op))?;
+    print!("{}", outcome.stdout);
+    eprint!("{}", outcome.stderr);
+    if let Some(file) = outcome.file.as_deref()
+        && !no_open
+        && let Err(e) = crate::map::open_file(file)
+    {
+        eprint!("{}", error_text(&e));
+    }
+    Ok(0)
 }
 
 fn run_setup(
@@ -488,6 +518,8 @@ mod tests {
             &["export", "x.jsonl", "--profile", "work"],
             &["migrate", "--from", "x.json", "--profile", "work"],
             &["reindex", "--profile", "work"],
+            &["map", "--profile", "work"],
+            &["map", "--no-open", "--profile", "work"],
             &["project", "rename", "a", "b", "--profile", "work"],
             &["project", "delete", "a", "--profile", "work"],
         ] {

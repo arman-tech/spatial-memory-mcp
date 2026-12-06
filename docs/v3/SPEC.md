@@ -74,6 +74,7 @@ Clients reach the daemon only through the socket; only the daemon touches the da
 | `stop --hold`, `release` | `stop --hold` writes the profile's hold file, `daemon.hold`, then stops the daemon as `stop` does. `release` removes the hold. For upgrades and uninstalls (B-180). | No |
 | `import`, `export`, `migrate`, `reindex` | Bulk paths. They queue work in the daemon and show progress. | No |
 | `replay` | Runs stored Claude Code session transcripts through the current capture pipeline, on request only (section 16, Replay; B-172). | No |
+| `map` | Writes a page that draws every memory of the folder's project where the map places it, and opens it (section 7; B-264). | No |
 
 **Rules**
 
@@ -316,6 +317,8 @@ Measured with the Python reference libraries on labelled text with 14 true class
 **Labels.** The server does not name clusters. `regions` returns each cluster's most central memories; the calling agent names the cluster and may store the label against that run.
 
 **`journey`** interpolates between two memories on the unit sphere and returns the nearest memory at each step. It needs no clustering and stays as in version 1.
+
+**The page (B-264).** `spatial-memory map` asks `regions` for every point of the folder's project and `export` for their text, joins the two by memory identifier, and writes one HTML page into the profile's `map` folder, one page per project identity, so two projects that share a name keep two pages. The page loads nothing: its script, style and data are inline, and its content security policy allows only that script and style, by hash. It draws what the map gives, so above 2,000 memories it shows the sample and the memories placed among it.
 
 **Two-level map (v3.1).** A cross-project map is built from summaries, not from every memory: each project cluster contributes its centre in the original 768 dimensions, and the same pipeline runs on those centres. In simulation this agreed with true topics at 0.67, against 0.43–0.60 for one flat map, and a change in one project left the other projects' clusters untouched.
 

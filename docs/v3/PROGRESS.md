@@ -389,6 +389,23 @@ Step 2 of the same plan, on `viewer`. B-261 measured a rebuild at 100,000 memori
 | Checks | Done | Format and clippy clean. No new package |
 | Commit and push | Done | With the owner's OK: committed on `viewer` and pushed without force. The work folder of synthetic stores was deleted afterwards |
 
+## The first map viewer (step 3 approved by the owner, 5 December 2026)
+
+Step 3 of the same plan, on `viewer`: a first viewer for the project sizes that exist today. The largest has 786 memories, and below 2,000 the map lays out every memory with no sampling. Only `sm-cli` changed: no `sm-core`, protocol, schema, configuration or default. The decision is B-264.
+
+| Item | State | Evidence |
+| --- | --- | --- |
+| Command | Done | `spatial-memory map [--no-open]` writes one page per project to the profile's `map` folder, named by the project's identity key, and opens it with the system's handler. No port, no process left behind. SPEC 3 and 7, README |
+| Data | Done | `regions` with coordinates and the limit `u32::MAX`, joined by id to an `export` of the project written to a temporary file and deleted once read. The whole store is exported when the name is ambiguous or was renamed. Memories missing from the export are drawn without text and counted |
+| Page | Done | Script, style and data inline; it loads nothing. Content security policy `default-src 'none'` with the script and style allowed by SHA-256 hash. The data block escapes `<`, `>`, `&`, U+2028 and U+2029; text reaches the page through `textContent` and the canvas only |
+| Tests | Done | 13 unit tests in `map.rs` with a fake daemon and 3 integration tests in `tests/map.rs` against a real daemon with the fake model, all `s7_map_`. A memory quoting `</script><b>` reaches the page escaped. Two projects in folders of the same name get two pages; that test fails with the page named by the project's name |
+| Review | Done, four faults fixed | An independent read before commit. The page was named by the project's name, so a second project of that name replaced it; a press of any mouse button started a drag that a lost release left on; the sweep deleted any file starting with `.`; the page was not synced before the rename. All fixed; the drag fix checked in Chromium |
+| Browser check | Done, two faults fixed | Synthetic pages of 800 and 100,000 points in Chromium. No policy violation and no console error after the fixes. The zoom readout lagged after a flight until the pointer moved; the opening sweep could draw a ring of negative radius because the first frame's timestamp came 8.6 ms before the start time |
+| At 100,000 points | Measured, synthetic | A 46 MB page loaded in 0.55 s with 59 MB of script heap; zoom frames median 16.7 ms, worst 17.8 ms; a search matching 80,181 memories took 40 ms |
+| Limits | Recorded | Above 2,000 the map is B-261's sample. A rebuild at 100,000 takes 37 to 48 s with no progress output. The page holds memory text and is as private as the profile's folder. Not run against the live store; not measured from a `file:` address, in other browsers, or on Linux and macOS |
+| Checks | Done | Format and clippy clean. Workspace on Windows: 977 passed, none failed, none skipped. `Cargo.lock` unchanged: three more features of the pinned `windows-sys`, no new package |
+| Commit and push | Awaiting the owner's OK | |
+
 ## Phase 0 checklist
 
 | Step | State | Evidence |

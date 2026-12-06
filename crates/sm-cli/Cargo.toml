@@ -31,7 +31,8 @@ serde_json.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# Shell, WindowsAndMessaging and Com: `map` opens its page (B-264).
+windows-sys = { workspace = true, features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Com"] }
 
 [dev-dependencies]
 sm-core = { workspace = true, features = ["test-support"] }

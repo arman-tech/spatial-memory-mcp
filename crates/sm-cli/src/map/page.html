@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Memory map</title>
+<style>{{CSS}}</style>
+</head>
+<body>
+<div class="sheet">
+  <main class="chart" id="chart">
+    <canvas id="canvas" tabindex="0" aria-label="Map of the project's memories. Drag to pan, scroll to zoom, click a point to read it."></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <article class="note" id="note" hidden aria-live="polite" aria-labelledby="note-title">
+      <header>
+        <span class="swatch" id="note-swatch"></span>
+        <span id="note-kind"></span>
+        <span class="spacer"></span>
+        <button class="icon-button" id="note-close" type="button" aria-label="Close the note">Close</button>
+      </header>
+      <h3 id="note-title"></h3>
+      <p class="text" id="note-text"></p>
+      <ul class="tags" id="note-tags"></ul>
+      <dl class="meta">
+        <dt>Region</dt><dd id="note-region"></dd>
+        <dt>Source</dt><dd id="note-source"></dd>
+        <dt>Written</dt><dd id="note-dates"></dd>
+        <dt>Id</dt><dd><span class="id" id="note-id"></span> <button class="icon-button" id="note-copy" type="button">Copy</button></dd>
+      </dl>
+    </article>
+    <div class="readout" id="readout" aria-hidden="true"></div>
+  </main>
+  <aside class="legend">
+    <header class="title">
+      <p class="kicker">
+        <svg class="rose" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 0 L8.6 5.4 L14 7 L8.6 8.6 L7 14 L5.4 8.6 L0 7 L5.4 5.4 Z" fill="currentColor"/></svg>
+        <span>Spatial Memory &middot; Chart</span>
+        <span class="spacer"></span>
+        <button class="icon-button theme" id="theme" type="button" aria-label="Change the theme">Auto</button>
+      </p>
+      <h1 id="project"></h1>
+      <dl class="facts">
+        <div><dt>Memories</dt><dd id="fact-memories"></dd></div>
+        <div><dt>Regions</dt><dd id="fact-regions"></dd></div>
+        <div><dt>Unclustered</dt><dd id="fact-unclustered"></dd></div>
+      </dl>
+      <p class="surveyed" id="surveyed"></p>
+      <p class="notice" id="notice" hidden></p>
+    </header>
+    <div class="search">
+      <label for="q"><span>Search</span><span class="count" id="count"></span></label>
+      <input id="q" type="search" placeholder="Titles, text and tags" autocomplete="off" spellcheck="false">
+    </div>
+    <h2><span>Regions</span><span class="hint">select to focus</span></h2>
+    <ol class="regions" id="regions"></ol>
+    <div class="keys">
+      <kbd>drag</kbd><span>pan the chart</span>
+      <kbd>wheel</kbd><span>zoom at the cursor</span>
+      <kbd>F</kbd><span>fit the whole project</span>
+      <kbd>/</kbd><span>search</span>
+      <kbd>Esc</kbd><span>step back: the search, note or focus</span>
+    </div>
+  </aside>
+</div>
+<script id="data" type="application/json">{{DATA}}</script>
+<script>{{JS}}</script>
+</body>
+</html>

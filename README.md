@@ -246,6 +246,7 @@ Every reply fits a token budget of 2,000 by default. A reply that was cut says w
 | `spatial-memory doctor` | Check the binary, the model, the daemon, the index, the hooks and the spool, with a next action for each failure. Then print the embedder's numbers from the daemon: bulk chunks per second and the median query time, with the thread counts and batch size they ran at |
 | `spatial-memory doctor --eval <set> [<baseline>]` | Run a retrieval evaluation set against the store, and compare it with a baseline |
 | `spatial-memory status` | The daemon, the model and the counts per project |
+| `spatial-memory map [--no-open]` | Draw every memory of this folder's project on a page, write it into the profile's `map` folder, and open it in your browser. The page runs on your computer and loads nothing from the network. Click a point to read the memory, select a region to focus it, and search titles, text and tags. With `--no-open` it prints the page's path only. The page is a snapshot: run the command again to see later memories. It holds the text of every memory it shows, so keep it where you keep the store |
 | `spatial-memory export <file> [--project <name>]` | Write the store, or one project, to a new file |
 | `spatial-memory import <file>` | Load a file written by `export` |
 | `spatial-memory migrate --from <file> [--default-project <name>]` | Optional: load an export from version 1 or 2. Tested on the export fixtures only, never on a real store ([MIGRATION.md](docs/v3/MIGRATION.md)) |
@@ -283,6 +284,7 @@ daemon.hold          present only while `stop --hold` holds the daemon stopped
 metrics/             the metrics journal
 spool/               captures waiting for the daemon
 backups/             copies taken before migrate and reindex
+map/                 the pages `spatial-memory map` wrote, one per project
 ```
 
 ## Configuration
