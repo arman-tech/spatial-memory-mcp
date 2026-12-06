@@ -8,7 +8,7 @@ It is a measuring spike. No product code changed and nothing was installed. It r
 
 At 100,000 memories in one project the map works, but it is slow to build, rebuilt often, and coarse.
 
-- **Cost.** A full build takes 35.7 s in the library calls alone, 39.0 s with the cache's own reads and hash, and 48.2 s through the daemon. The peak working set is 1.1 GiB in the library and 1.7 GiB in the daemon. The two projections cost about 7 s each at every size, because they only ever see the 2,000 sample. What grows is placing and assigning the other memories, on one thread.
+- **Cost.** A full build takes 35.7 s in the library calls alone, 39.0 s with the cache's own reads and hash, and 48.2 s through the daemon. B-263 later found that this spike's own sampler caused most of the daemon's extra 9 s. Without the sampler, a rebuild through the daemon takes 37 s with Windows power throttling off and 41 to 48 s with it on. The peak working set is 1.1 GiB in the library and 1.7 GiB in the daemon. The two projections cost about 7 s each at every size, because they only ever see the 2,000 sample. What grows is placing and assigning the other memories, on one thread.
 - **Cache.** An identical request is served in 15 to 90 ms. Any change to the project's active memories forces a full rebuild. On the real store, the largest project's active memories changed in 180 separate ten-minute windows over its six days.
 - **Regions.** There are about 43 regions at every size, because the 2,000 sample sets the count. They agree with the 200 synthetic sub-topics at ARI 0.53 whatever the project's size.
 - **Positions.** The map keeps 54% of a memory's 10 nearest neighbours when everything is sampled (2,000), but only 4.5% at 100,000, or 8.0% counting ties. 36% of placed memories sit on exactly the same point as another.
@@ -207,7 +207,10 @@ The stored-run hit is almost all the first three of those: 1,015 + 2,553 + 191 m
 | Restarted, nothing changed | 1,508 (1,484–1,575) | | 649 MiB after |
 | F. Every point, stored run | 4,782 (4,690–4,829) | | 1,673 MiB (1,527–1,673) |
 
-- **A rebuild is slower through the daemon.** A miss takes 48 s through the daemon against 39 s in the library, about 9 s more. That gap was not investigated.
+- **A rebuild is slower through the daemon.** A miss takes 48 s through the daemon against 39 s in the library, about 9 s more. That gap was not investigated here.
+  - **Later finding (B-263).** Steps A, D and F were measured with this harness's sampler reading the daemon every 20 ms. That sampler slows a daemon under Windows power throttling, and the daemon is throttled as shipped (B-142).
+  - **Without the sampler.** A rebuild takes 36.9 s through the daemon against 36.1 s in the library with throttling off. With throttling left to Windows it takes 40.7 to 47.8 s, depending on the machine's load.
+  - **Step F** was not measured again. The figures above are kept as they were measured.
 - **The default reply holds no points.** At the default token budget, the reply at 100,000 carries 7 of the 43 regions and no points. A viewer has to ask with an explicit `limit`.
 - **When it rebuilds.** Every write drops the in-memory index for every project, not just its own. The sites are:
   - each embedded batch (`queue.rs:264` and `queue.rs:332`);
@@ -232,7 +235,7 @@ Writes to the real store, from the creation and update times of its memories (`m
 
 The store is six days old, so the 30- and 14-day windows hold the same six days. A median gap of zero means at least half of the writes share their timestamp with the write before them: they arrive in batches.
 
-**How often the map would be rebuilt while capture runs.** On the real store, the largest project's active memories changed in 180 separate ten-minute windows over six days, so during a working session a map requested more than a few minutes after the last one would almost always need a rebuild, which at 100,000 memories is 39 s in the library and 48 s through the daemon.
+**How often the map would be rebuilt while capture runs.** On the real store, the largest project's active memories changed in 180 separate ten-minute windows over six days, so during a working session a map requested more than a few minutes after the last one would almost always need a rebuild, which at 100,000 memories is 39 s in the library and 48 s through the daemon. B-263 later measured the daemon without the spike's sampler: 37 s with power throttling off, and 41 to 48 s with it on.
 
 ## 3. Quality on synthetic data
 
@@ -487,7 +490,7 @@ A new memory then gets the region of its nearest centre and the mean position of
 - **What a better layout could reach.** The generator's sub-topics vary along 8 directions plus full-rank noise, so part of the neighbour loss belongs to the data. The figures do not say what any 2-D layout could keep on it, or how much another placement method would gain.
 - **That over-splitting is general.** It may come from the generator, or from setting `min_cluster_size` from a region's sample.
 - **Other machines.** Everything ran on one 16-core desktop under Windows. The single-thread stages would be slower on a smaller machine, and no other system was measured.
-- **The daemon's extra 9 s.** It is measured but not explained, so whether it is inherent is unknown.
+- **The daemon's extra 9 s.** This report measured it but did not explain it. B-263 later found that it is not inherent. It was this spike's sampler acting on a power-throttled daemon, and the daemon's own cost is 0.8 s.
 - **Sizes and counts beyond those measured.** Nothing ran above 100,000 memories, or with more than one large project, or with more than one request at a time.
 - **How the map would look.** Nothing was drawn. The clumping figures count shared points, not what a viewer would show.
 - **A rebuild rate under a real viewer.** It is inferred from six days of one store's write times.
@@ -498,7 +501,7 @@ A new memory then gets the region of its nearest centre and the mean position of
 - **`manifolds-rs`.** SPEC 7 names it as the faster alternative, but it is not a workspace dependency. Adding it would change the frozen root pins.
 - **A sample of 20,000.** Holomap 0.3.0 panics at that size, and a workaround would have changed the input or the parameters.
 - **Concurrency.** Every figure is one request at a time, with no capture writing during it.
-- **The daemon's extra 9 s.** It was not investigated.
+- **The daemon's extra 9 s.** It was not investigated in this spike. B-263 investigated it afterwards.
 - **Deleting or editing a sampled memory (7b).** Only reasoned from the code.
 - **Positions inside sub-regions (7c).** Only `regions()` was run.
 - **Ties for the larger samples (7a).** Those runs came before the tie-inclusive measure was added.

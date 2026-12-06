@@ -5452,3 +5452,43 @@ Each entry: identifier, date, the decision, the evidence, and the SPEC rule it t
   - From outside, an index hit and a hit on the stored state hash both report `cached = true`. The gain is the skipped re-read and re-hash, seen only in the unit tests. It was not measured at scale.
   - An embedding batch now costs one extra read of its memories.
 - **Unchanged.** No `sm-core` change, no schema, no configuration and no default. The stored map cache and its state hash are as before.
+
+## B-263 The daemon's extra 9 s on a map rebuild was mostly the spike's sampler under Windows power throttling, not the daemon (owner's go-ahead of 2026-12-05, step 2; SPEC 7; B-261, B-130) (2026-12-05)
+
+- **Why.** B-261 measured a rebuild at 100,000 memories at 48.2 s through the daemon against 39.0 s in the library, about 9 s more, and did not explain it. The owner asked for the root cause as step 2 of the plan.
+- **Method.** Three new steps in the `map_scale` example: `gap`, `gapsplit` and `gapcheck`. Each times one coordinates request that misses the cache on a fresh copy of the 100,000-memory store, as table 2a's first request and table 2b's step A do.
+  - **Conditions.** The library in a child process, or the release daemon on a scratch profile. Windows power throttling (EcoQoS execution speed) is left to Windows, turned off from outside, or, for the library, forced on. For the daemon there are five probes: none; the spike's sampler, every 20 ms, as `cache-daemon` used it; or one of the sampler's reads alone, every 20 ms. The reads are its memory counters, a system thread snapshot with each daemon thread opened and its description read, and a module snapshot of the daemon. Each process idles 5 s first, so that Windows has applied throttling.
+  - **Readings.** Wall time, the measured process's processor time (`GetProcessTimes`), and the machine's busy processors over the run (`GetSystemTimes`).
+  - **Runs.** Three repetitions, each condition once in each, in three rounds on 5 December 2026: 51 runs.
+  - **Data.** No model was loaded and the daemon was never asked to embed.
+- **Findings.** Wall time in seconds, median [range], pooled over the rounds:
+
+  | Condition | Runs | Wall | By round |
+  | --- | ---: | ---: | --- |
+  | Library, throttling left to Windows | 6 | 40.6 [39.5–45.3] | 40.3, 39.5, 40.9; 45.3, 41.0, 40.1 |
+  | Library, throttling off | 6 | 36.1 [35.7–36.7] | 36.5, 36.0, 36.2; 36.7, 36.1, 35.7 |
+  | Library, throttling forced on | 3 | 39.6 [39.0–41.2] | 41.2, 39.6, 39.0 |
+  | Daemon, sampler, throttling left to Windows | 9 | 49.3 [48.8–50.1] | 48.8, 49.3, 49.3; 49.7, 50.1, 49.4; 49.0, 49.2, 49.5 |
+  | Daemon, no probe, throttling left to Windows | 9 | 46.2 [40.7–47.8] | 40.9, 40.7, 46.4; 47.2, 47.8, 46.2; 47.0, 43.9, 41.5 |
+  | Daemon, no probe, throttling off | 6 | 36.9 [36.7–37.6] | 36.8, 36.9, 37.5; 37.6, 36.9, 36.7 |
+  | Daemon, sampler, throttling off | 3 | 37.0 [36.9–37.6] | 37.6, 37.0, 36.9 |
+  | Daemon, memory read alone, throttling left to Windows | 3 | 47.3 [45.0–47.3] | 45.0, 47.3, 47.3 |
+  | Daemon, thread read alone, throttling left to Windows | 3 | 49.0 [48.8–49.1] | 49.1, 48.8, 49.0 |
+  | Daemon, module read alone, throttling left to Windows | 3 | 47.2 [46.4–47.7] | 47.2, 46.4, 47.7 |
+
+  - **The daemon's own cost is 0.8 s.** With throttling off, the daemon takes 36.9 s against the library's 36.1 s, and it is 0.3 to 1.3 s slower in each of the six repetitions that ran both. That is the request over the socket, the dispatch and the reply, about 2% at 100,000.
+  - **The 48 s needs the sampler and throttling together.** The sampler attached to a throttled daemon gives 48.8 to 50.1 s in all nine runs, which is B-261's 48.2 and 48.7 s. With the daemon's throttling off, the same sampler costs nothing: 37.0 s against 36.9 s. The library in B-261 had no such sampler: its own reads only its memory counters, every 2 ms, from inside.
+  - **How the 9 s divides.** Take the three repetitions where the throttled library took 39.5 to 40.3 s, close to B-261's 39.0 s. There the throttled daemon took 40.7 to 41.5 s without the sampler and 48.8 to 49.5 s with it. So the sampler adds about 8 s. The throttled daemon itself is 0.6 to 1.4 s behind the library. When the daemon without the sampler ran slower, up to 47.8 s, the sampler added less. With the sampler, the daemon took about 49 s whatever else ran. Across the nine repetitions that ran both, the sampler adds 2.0 to 8.5 s.
+  - **What in the sampler.** It is the read that keeps the sampler's thread busy. Each sampler tick takes two system-wide thread snapshots, so it took 170 to 240 ms instead of 20 ms: 206 to 285 ticks in about 49 s. The thread read alone is about half of that tick, at 397 to 496 ticks, and gives 49.0 s. The memory and module reads alone leave their thread idle, at 2,232 to 2,350 ticks. They give 47.3 and 47.2 s, the same as no probe in the same round (47.2 s).
+  - **Throttled runs vary with the rest of the machine; unthrottled ones do not.** Without the sampler, a throttled rebuild took 40.7 to 47.8 s through the daemon and 39.5 to 45.3 s in the library. In the third round's first repetition the throttled library and daemon ran with 4.8 and 4.7 of the machine's processors busy, their own included, and took 45.3 and 47.0 s. In its third, with 1.9 and 2.2 busy, they took 40.1 and 41.5 s. Busy processors were not recorded in the first two rounds. The unthrottled runs of the same repetitions took 35.7 to 37.6 s.
+  - **Nothing waits.** Processor time over wall time is 0.99 to 1.00 in every run. A slower run does the same work more slowly; it never waits on a lock, the disk or the socket. That fits a throttled thread at a lower clock, or sharing a core with other throttled work, such as the sampler's busy thread. How Windows places throttled threads was not traced.
+  - **Throttling's cost on a rebuild.** Median against median, throttling adds 4.5 s (12%) in the library and 9.3 s (25%) through the daemon, and up to 11 s. B-130 listed bulk throughput with throttling off as not measured; this is one such figure.
+  - **Throttled, the daemon is still slower than the library.** In the six repetitions that ran both it is 0.6 to 5.6 s behind, against 0.3 to 1.3 s unthrottled. Why a throttled daemon fares worse than a throttled child process is not explained.
+- **Decision.** Findings only. No product code, schema, configuration or default changed. Nothing in the daemon's map path explains the 9 s, so there is nothing in it to fix. Whether a map rebuild should opt out of power throttling is the owner's decision (B-130, B-142).
+  - The measured option is the process-wide opt-out, which reverses B-142.
+  - A narrower one would opt only the thread that builds a map out, for the rebuild's length. It is untested.
+- **Corrections to B-261.** The daemon figures for a rebuild (table 2b, steps A and D), and the "48 s through the daemon" quoted from them, were measured with the sampler attached to a throttled daemon. As shipped, throttled and with nothing reading the daemon, a rebuild at 100,000 takes 40.7 to 47.8 s, varying with the machine's load; with throttling off it takes about 37 s. Table 2b's step F (the stored run, 4.8 s against 3.8 s in the library) ran under the same sampler and was not measured again. `SPIKE-MAP-SCALE.md` says so where it called the 9 s unexplained.
+- **Limits.**
+  - One machine: a 16-core desktop on the Balanced power plan. A laptop on battery may throttle harder.
+  - The sampler in `budgets/procs.rs` also reads the daemon, every 50 ms, in the budgets example's `import` and `at4` cases. Those daemon figures may carry the same effect and were not measured again.
+- **Touches.** `crates/sm-cli/examples/map_scale.rs`, `map_scale/cases.rs` and `map_scale/meter.rs` (example code only); SPIKE-MAP-SCALE.md section 2 and "What they do not support"; PROGRESS.md.

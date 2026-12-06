@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -651,4 +652,161 @@ pub fn cache_daemon(rep: usize) {
         "pending_embeddings": [pending_start, pending_end],
         "steps": steps,
     }));
+}
+
+// ---------------------------------------------------------------------------
+// 3. The daemon's extra time on a rebuild (owner's step 2 of 2026-12-05)
+// ---------------------------------------------------------------------------
+
+/// How long a process idles before the measured request: Windows applies
+/// power throttling to the windowless daemon 2 to 4 s after its start
+/// (B-130), so every condition starts from a settled state.
+const GAP_IDLE: Duration = Duration::from_secs(5);
+
+/// Sets power throttling as `mode` says: `as-is` leaves it to Windows,
+/// `on` forces it, `off` opts out. Returns what was done, for the record.
+fn set_throttling(pid: Option<u32>, mode: &str) -> Value {
+    match mode {
+        "as-is" => json!("left to Windows"),
+        "on" | "off" => match meter::power_throttling(pid, mode == "on") {
+            Ok(()) => json!(format!("set {mode}")),
+            Err(e) => json!(format!("not set: {e}")),
+        },
+        other => panic!("unknown throttling mode {other:?}"),
+    }
+}
+
+fn cpu_between(before: Option<f64>, after: Option<f64>) -> Value {
+    match (before, after) {
+        (Some(b), Some(a)) => json!(a - b),
+        _ => Value::Null,
+    }
+}
+
+/// How many logical processors were busy on average over `wall` ms, from
+/// two readings of `meter::system_busy_ms`.
+fn busy_between(before: Option<f64>, after: Option<f64>, wall: f64) -> Value {
+    match (before, after) {
+        (Some(b), Some(a)) if wall > 0.0 => json!((a - b) / wall),
+        _ => Value::Null,
+    }
+}
+
+/// A coordinates request that misses the cache, in the library as
+/// `run_for` serves it (`cache-lib`'s first request), on a fresh copy of
+/// the 100,000-memory store, with this process's power throttling set as
+/// `throttle` says. Wall and processor time.
+pub fn gap_lib(rep: usize, throttle: &str) {
+    let db = work_dir().join(format!("gap-lib-{rep}.db"));
+    remove_db(&db);
+    copy_db(&db_path(BIG), &db);
+    let set = set_throttling(None, throttle);
+    std::thread::sleep(GAP_IDLE);
+    let out = {
+        let store = open(&db);
+        let pid = only_project(&store);
+        let params = MapParams::default();
+        let busy0 = meter::system_busy_ms();
+        let cpu0 = meter::cpu_ms(None);
+        let t0 = Instant::now();
+        let (run, recs) = request_miss(&store, pid, &params);
+        let wall = ms(t0.elapsed());
+        let cpu = cpu_between(cpu0, meter::cpu_ms(None));
+        let busy = busy_between(busy0, meter::system_busy_ms(), wall);
+        json!({
+            "case": "gap-lib", "condition": format!("library, throttling {throttle}"),
+            "rep": rep, "throttling": set,
+            "ms": wall, "cpu_ms": cpu, "busy_cpus": busy, "points": run.points.len(),
+            "recs": recs_json(&recs),
+        })
+    };
+    remove_db(&db);
+    emit(&out);
+}
+
+/// The same request through the release daemon on a scratch profile
+/// holding a fresh copy of the store (`cache-daemon` step A), with the
+/// daemon's power throttling set from outside as `throttle` says, and with
+/// `probe` reading the daemon every 20 ms while it runs: `sampler` is the
+/// spike's sampler, as in `cache-daemon`; `memory`, `threads` and `modules`
+/// are each of its reads alone (`meter::probe`); `off` is none. Wall time at
+/// the client and the daemon's processor time.
+pub fn gap_daemon(rep: usize, probe: &str, throttle: &str) {
+    let condition = match probe {
+        "sampler" => format!("daemon, sampler on, throttling {throttle}"),
+        "off" => format!("daemon, sampler off, throttling {throttle}"),
+        kind => format!("daemon, probe {kind}, throttling {throttle}"),
+    };
+    let env = match Env::find() {
+        Ok(e) => e,
+        Err(line) => {
+            emit(
+                &json!({"case": "gap-daemon", "condition": condition, "rep": rep, "skipped": line}),
+            );
+            return;
+        }
+    };
+    let home = Home::new(&env, "mapgap");
+    let db = home.paths.database();
+    std::fs::create_dir_all(db.parent().expect("a profile folder")).expect("the profile folder");
+    copy_db(&db_path(BIG), &db);
+    let cwd = project_folder(BIG);
+    let mut d = home.start_ready();
+    let set = set_throttling(Some(d.pid), throttle);
+    std::thread::sleep(GAP_IDLE);
+    let request = || {
+        home.try_call(
+            &cwd,
+            None,
+            op(json!({"op": "regions", "args": {"coords": true}})),
+        )
+    };
+    let every = Duration::from_millis(20);
+    let pid = d.pid;
+    let busy0 = meter::system_busy_ms();
+    let cpu0 = meter::cpu_ms(Some(pid));
+    let t0 = Instant::now();
+    let (reply, samples) = match probe {
+        "off" => (request(), None),
+        "sampler" => {
+            let s = Sampler::start(pid, every);
+            let reply = request();
+            (reply, Some(s.stop().samples))
+        }
+        kind => {
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let h = s.spawn(|| {
+                    let mut n = 0usize;
+                    while !stop.load(Ordering::SeqCst) && meter::probe(pid, kind) {
+                        n += 1;
+                        std::thread::sleep(every);
+                    }
+                    n
+                });
+                let reply = request();
+                stop.store(true, Ordering::SeqCst);
+                (reply, Some(h.join().expect("the probe thread")))
+            })
+        }
+    };
+    let wall = ms(t0.elapsed());
+    let cpu = cpu_between(cpu0, meter::cpu_ms(Some(pid)));
+    let busy = busy_between(busy0, meter::system_busy_ms(), wall);
+    let mut v = json!({
+        "case": "gap-daemon", "condition": condition, "rep": rep,
+        "throttling": set, "ms": wall, "cpu_ms": cpu, "busy_cpus": busy,
+        "samples": samples,
+    });
+    match reply {
+        Ok(Reply::Regions(r)) => {
+            v["cached"] = json!(r.cached);
+            v["memories"] = json!(r.memories);
+            v["regions"] = json!(r.regions.len());
+        }
+        Ok(_) => v["error"] = json!("an unexpected reply"),
+        Err(e) => v["error"] = json!(e),
+    }
+    d.stop(&home);
+    emit(&v);
 }

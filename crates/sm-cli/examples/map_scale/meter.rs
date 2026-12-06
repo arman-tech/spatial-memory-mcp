@@ -86,6 +86,233 @@ pub fn start_sampler() {
     });
 }
 
+/// The processor time, user and kernel, a process has used so far, in ms:
+/// this process with `None`. `None` when it cannot be read.
+#[cfg(windows)]
+pub fn cpu_ms(pid: Option<u32>) -> Option<f64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let to_ms = |f: FILETIME| {
+        ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 10_000.0
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: an opened handle is checked before use and closed after (the
+    // current-process pseudo handle needs no closing); the four FILETIMEs
+    // are writable.
+    let ok = unsafe {
+        let (h, opened) = match pid {
+            None => (GetCurrentProcess(), false),
+            Some(p) => (OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p), true),
+        };
+        if h.is_null() {
+            return None;
+        }
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user);
+        if opened {
+            CloseHandle(h);
+        }
+        ok
+    };
+    (ok != 0).then(|| to_ms(kernel) + to_ms(user))
+}
+
+#[cfg(not(windows))]
+pub fn cpu_ms(_pid: Option<u32>) -> Option<f64> {
+    None
+}
+
+/// Windows: sets power throttling (EcoQoS execution speed) for a process,
+/// this one with `None`: `on` forces it, `off` opts out. A diagnostic of the
+/// measurement only; the daemon itself is left as built (B-130, B-142).
+#[cfg(windows)]
+pub fn power_throttling(pid: Option<u32>, on: bool) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        PROCESS_SET_INFORMATION, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    let size =
+        u32::try_from(size_of::<PROCESS_POWER_THROTTLING_STATE>()).map_err(|e| e.to_string())?;
+    // SAFETY: an opened handle is checked before use and closed after (the
+    // current-process pseudo handle needs no closing); `state` is a readable
+    // PROCESS_POWER_THROTTLING_STATE of `size` bytes.
+    unsafe {
+        let (h, opened) = match pid {
+            None => (GetCurrentProcess(), false),
+            Some(p) => (OpenProcess(PROCESS_SET_INFORMATION, 0, p), true),
+        };
+        if h.is_null() {
+            return Err(format!("OpenProcess: {}", std::io::Error::last_os_error()));
+        }
+        let ok = SetProcessInformation(h, ProcessPowerThrottling, (&raw const state).cast(), size);
+        let err = std::io::Error::last_os_error();
+        if opened {
+            CloseHandle(h);
+        }
+        if ok == 0 {
+            return Err(format!("SetProcessInformation: {err}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn power_throttling(_pid: Option<u32>, _on: bool) -> Result<(), String> {
+    Err("power throttling is a Windows setting".to_owned())
+}
+
+/// Windows: one of the three reads the spike's sampler (`budgets/procs.rs`)
+/// makes of a process on every tick, alone, to split the sampler's cost on
+/// the daemon (B-263). `memory`: its memory counters. `threads`: a system
+/// thread snapshot, then each of its threads opened and its description
+/// read. `modules`: a module snapshot of it. False once the read fails.
+#[cfg(windows)]
+pub fn probe(pid: u32, kind: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetThreadDescription, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_VM_READ, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    match kind {
+        "memory" => {
+            let Ok(cb) = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()) else {
+                return false;
+            };
+            let mut c = PROCESS_MEMORY_COUNTERS_EX {
+                cb,
+                ..Default::default()
+            };
+            // SAFETY: the handle is checked before use and closed after; `c`
+            // is a writable PROCESS_MEMORY_COUNTERS_EX of `cb` bytes.
+            unsafe {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+                if h.is_null() {
+                    return false;
+                }
+                let ok =
+                    K32GetProcessMemoryInfo(h, (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), cb);
+                CloseHandle(h);
+                ok != 0
+            }
+        }
+        "threads" => {
+            let mut ids = Vec::new();
+            // SAFETY: the snapshot and thread handles are checked and closed;
+            // a description is a NUL-terminated wide string the system
+            // allocated, freed with LocalFree unread.
+            unsafe {
+                let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+                if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                    return false;
+                }
+                let mut entry = THREADENTRY32 {
+                    dwSize: u32::try_from(size_of::<THREADENTRY32>()).unwrap_or(0),
+                    ..Default::default()
+                };
+                let mut ok = Thread32First(snap, &mut entry);
+                while ok != 0 {
+                    if entry.th32OwnerProcessID == pid {
+                        ids.push(entry.th32ThreadID);
+                    }
+                    ok = Thread32Next(snap, &mut entry);
+                }
+                CloseHandle(snap);
+                for tid in &ids {
+                    let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, *tid);
+                    if h.is_null() {
+                        continue;
+                    }
+                    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+                    let hr = GetThreadDescription(h, &mut p);
+                    CloseHandle(h);
+                    if hr >= 0 && !p.is_null() {
+                        LocalFree(p.cast());
+                    }
+                }
+            }
+            !ids.is_empty()
+        }
+        "modules" => {
+            let mut n = 0usize;
+            // SAFETY: the snapshot handle is checked and closed; the entry is
+            // a writable MODULEENTRY32W of the size it states.
+            unsafe {
+                let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+                if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                    return false;
+                }
+                let mut entry = MODULEENTRY32W {
+                    dwSize: u32::try_from(size_of::<MODULEENTRY32W>()).unwrap_or(0),
+                    ..Default::default()
+                };
+                let mut ok = Module32FirstW(snap, &mut entry);
+                while ok != 0 {
+                    n += 1;
+                    ok = Module32NextW(snap, &mut entry);
+                }
+                CloseHandle(snap);
+            }
+            n > 0
+        }
+        other => panic!("unknown probe {other:?}"),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn probe(_pid: u32, _kind: &str) -> bool {
+    false
+}
+
+/// Windows: the processor time every logical processor has spent busy so
+/// far, in ms, summed: kernel and user time less idle time. The change over
+/// a measurement, divided by its wall time, is how many processors were
+/// busy on average, this measurement's own included (B-263).
+#[cfg(windows)]
+pub fn system_busy_ms() -> Option<f64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+    let to_ms = |f: FILETIME| {
+        ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 10_000.0
+    };
+    let (mut idle, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the three FILETIMEs are writable.
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    (ok != 0).then(|| to_ms(kernel) + to_ms(user) - to_ms(idle))
+}
+
+#[cfg(not(windows))]
+pub fn system_busy_ms() -> Option<f64> {
+    None
+}
+
 /// One measured stage.
 #[derive(Debug, Clone)]
 pub struct Rec {

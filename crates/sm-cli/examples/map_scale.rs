@@ -8,7 +8,12 @@
 //! Steps: `prepare` (the synthetic stores), `cost`, `analyse`, `cache`,
 //! `alt7a`, `alt7b`, `alt7c`, `all` (every step above, in that order), and
 //! `real <copy of memory.db> <backups folder>` for a read-only copy of a
-//! live store. Each measurement runs in its own child process, one at a
+//! live store. `gap` (not in `all`) times one rebuild at 100,000 in the
+//! library and through the daemon, with Windows power throttling and the
+//! daemon sampler varied, to find the daemon's extra time (B-263);
+//! `gapsplit` runs the sampler's reads of the daemon one at a time, and
+//! `gapcheck` sets the library and the daemon side by side again. Each
+//! measurement runs in its own child process, one at a
 //! time, so a stage's memory is its own. Results are printed and appended
 //! to `results.jsonl` in the work folder (`SM_MAP_SCALE_DIR`, or
 //! `sm-map-scale` under the temporary folder), which also holds the
@@ -64,7 +69,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() {
         println!(
-            "usage: map_scale <prepare|cost|analyse|cache|alt7a|alt7b|alt7c|all|real DB BACKUPS>..."
+            "usage: map_scale <prepare|cost|analyse|cache|alt7a|alt7b|alt7c|all|gap|gapsplit|gapcheck|real DB BACKUPS>..."
         );
         return ExitCode::from(2);
     }
@@ -78,6 +83,9 @@ fn main() -> ExitCode {
             "alt7a" => alt7a(),
             "alt7b" => alt7b(),
             "alt7c" => alt7c(),
+            "gap" => gap("gap", &GAP_CONDITIONS),
+            "gapsplit" => gap("gapsplit", &GAP_SPLIT),
+            "gapcheck" => gap("gapcheck", &GAP_CHECK),
             "all" => {
                 prepare();
                 cost();
@@ -126,6 +134,7 @@ fn run_child(args: &[String]) -> ExitCode {
             .and_then(|s| s.parse().ok())
             .expect("a number argument")
     };
+    let word = |i: usize| -> &str { args.get(i).map(String::as_str).expect("a word argument") };
     match args.first().map(String::as_str) {
         Some("prepare") => cases::prepare_db(num(1)),
         Some("cost-lib") => cases::cost_lib(num(1)),
@@ -136,6 +145,8 @@ fn run_child(args: &[String]) -> ExitCode {
         Some("alt7a") => study::alt7a(num(1), num(2)),
         Some("alt7b") => study::alt7b(),
         Some("alt7c") => study::alt7c(num(1)),
+        Some("gap-lib") => cases::gap_lib(num(1), word(2)),
+        Some("gap-daemon") => cases::gap_daemon(num(1), word(2), word(3)),
         Some("real") => {
             let db = PathBuf::from(args.get(1).expect("the copy"));
             let backups = PathBuf::from(args.get(2).expect("a backups folder"));
@@ -297,6 +308,86 @@ fn alt7c() {
         if !v["quality"].is_null() {
             println!("  quality {}", v["quality"]);
         }
+    }
+}
+
+/// The conditions of `gap`: the child case and its arguments after the
+/// repetition.
+const GAP_CONDITIONS: [&[&str]; 6] = [
+    &["gap-lib", "as-is"],
+    &["gap-lib", "off"],
+    &["gap-lib", "on"],
+    &["gap-daemon", "sampler", "as-is"],
+    &["gap-daemon", "off", "as-is"],
+    &["gap-daemon", "off", "off"],
+];
+
+/// The conditions of `gapsplit`: the daemon with no probe, the whole
+/// sampler, and each of the sampler's three reads alone.
+const GAP_SPLIT: [&[&str]; 5] = [
+    &["gap-daemon", "off", "as-is"],
+    &["gap-daemon", "sampler", "as-is"],
+    &["gap-daemon", "memory", "as-is"],
+    &["gap-daemon", "threads", "as-is"],
+    &["gap-daemon", "modules", "as-is"],
+];
+
+/// The conditions of `gapcheck`: the library and the daemon side by side,
+/// with throttling left to Windows and turned off, and the sampler with
+/// throttling off, where the runs vary least.
+const GAP_CHECK: [&[&str]; 6] = [
+    &["gap-lib", "as-is"],
+    &["gap-daemon", "off", "as-is"],
+    &["gap-daemon", "sampler", "as-is"],
+    &["gap-lib", "off"],
+    &["gap-daemon", "off", "off"],
+    &["gap-daemon", "sampler", "off"],
+];
+
+/// The daemon's extra time on a rebuild at 100,000: each condition once
+/// per repetition, interleaved so drift falls on all of them alike.
+fn gap(step: &str, conditions: &[&[&str]]) {
+    for v in run(step, &["prepare", &cases::BIG.to_string()]) {
+        println!("  {v}");
+    }
+    let mut all = Vec::new();
+    for rep in 0..REPS {
+        let r = rep.to_string();
+        for c in conditions {
+            let mut args = vec![c[0], r.as_str()];
+            args.extend_from_slice(&c[1..]);
+            for v in run(step, &args) {
+                println!("  {v}");
+                all.push(v);
+            }
+        }
+    }
+    println!("{step}: one rebuild at 100,000, ms, median [min-max]");
+    let mut conditions: Vec<String> = Vec::new();
+    for v in &all {
+        if let Some(c) = v["condition"].as_str()
+            && !conditions.iter().any(|x| x == c)
+        {
+            conditions.push(c.to_owned());
+        }
+    }
+    for c in conditions {
+        let pick = |field: &str| -> Vec<f64> {
+            all.iter()
+                .filter(|v| v["condition"] == c.as_str())
+                .filter_map(|v| v[field].as_f64())
+                .collect()
+        };
+        let wall = pick("ms");
+        let cpu = pick("cpu_ms");
+        let busy = pick("busy_cpus");
+        println!(
+            "  {c:<42} wall {} | cpu {} | busy cpus {} | runs {}",
+            meter::fmt_range(&wall, 0),
+            meter::fmt_range(&cpu, 0),
+            meter::fmt_range(&busy, 1),
+            wall.len()
+        );
     }
 }
 
