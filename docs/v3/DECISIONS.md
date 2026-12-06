@@ -5552,5 +5552,8 @@ Each entry: identifier, date, the decision, the evidence, and the SPEC rule it t
   - The page holds the text of every memory it shows. It is as private as the profile's folder and is not encrypted; a copy of it is a copy of that text.
   - Opening the page is checked by the system call's result only. The tests run with `--no-open`.
   - Not measured: the command through a daemon at 100,000; the page from a `file:` address; browsers other than Chromium; Linux and macOS.
+- **Live store, 6 December 2026 (owner's OK, after commit 43a347a).** Run once from this repository's folder with the binary built at 43a347a, against the installed daemon (e450731). Both speak protocol 3 and build `3.0.0`, so the client called it directly and replaced nothing.
+  - 1,018 memories mapped, exit 0, nothing on stderr. 13 regions of 17 to 174 memories; 269 memories in no region; none missing from the export.
+  - A page of 669 KB in the profile's `map` folder, opened by the system's handler; no temporary file left. A second run with `--no-open`, the map already built, took 0.24 s.
 - **Unchanged.** No `sm-core`, protocol, schema, configuration or default; `regions` and `export` are as before. `sm-cli` turns on three more features of the pinned `windows-sys` (`Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`, `Win32_System_Com`), and no package is added.
 - **Touches.** `crates/sm-cli/src/map.rs`, `map/page.html`, `map/page.css` and `map/page.js`; `cli.rs` and `lib.rs`; `Cargo.toml`; `tests/map.rs`; SPEC 3 and 7; README; TRACE; PROGRESS.

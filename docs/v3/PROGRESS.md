@@ -402,9 +402,10 @@ Step 3 of the same plan, on `viewer`: a first viewer for the project sizes that 
 | Review | Done, four faults fixed | An independent read before commit. The page was named by the project's name, so a second project of that name replaced it; a press of any mouse button started a drag that a lost release left on; the sweep deleted any file starting with `.`; the page was not synced before the rename. All fixed; the drag fix checked in Chromium |
 | Browser check | Done, two faults fixed | Synthetic pages of 800 and 100,000 points in Chromium. No policy violation and no console error after the fixes. The zoom readout lagged after a flight until the pointer moved; the opening sweep could draw a ring of negative radius because the first frame's timestamp came 8.6 ms before the start time |
 | At 100,000 points | Measured, synthetic | A 46 MB page loaded in 0.55 s with 59 MB of script heap; zoom frames median 16.7 ms, worst 17.8 ms; a search matching 80,181 memories took 40 ms |
-| Limits | Recorded | Above 2,000 the map is B-261's sample. A rebuild at 100,000 takes 37 to 48 s with no progress output. The page holds memory text and is as private as the profile's folder. Not run against the live store; not measured from a `file:` address, in other browsers, or on Linux and macOS |
+| Limits | Recorded | Above 2,000 the map is B-261's sample. A rebuild at 100,000 takes 37 to 48 s with no progress output. The page holds memory text and is as private as the profile's folder. Not measured from a `file:` address, in other browsers, or on Linux and macOS |
+| Live store | Done, once | With the owner's OK, after the commit: 1,018 memories of this repository's project, 13 regions, 269 in none, none missing text; a 669 KB page, opened. The installed daemon answered as it was, with nothing replaced. A second run took 0.24 s |
 | Checks | Done | Format and clippy clean. Workspace on Windows: 977 passed, none failed, none skipped. `Cargo.lock` unchanged: three more features of the pinned `windows-sys`, no new package |
-| Commit and push | Awaiting the owner's OK | |
+| Commit and push | Done | With the owner's OK: 43a347a on `viewer`, pushed without force. The live-store run is recorded in a later docs commit |
 
 ## Phase 0 checklist
 
